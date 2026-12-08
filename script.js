@@ -8,17 +8,19 @@ const songs = [
   'assets/laughin-to-the-bank.mp3',
   'assets/lilgodan-marceline.mp3',
   'assets/playboicarti-rip.mp3',
-  'assets/trefuego-90mh.mp3'
+  'assets/trefuego-90mh.mp3',
+  'assets/tatu-allthethings.mp3',
+  'assets/teejayx6-darkweb.mp3'
 ];
 let currentSongIndex = 0;
 
-const ASSET_VERSION = '8';
+const ASSET_VERSION = '11';
 // Album art and profile pictures change far more often than the audio, so they
 // get their own version - bumping this doesn't re-download every song.
-const ART_VERSION = '10';
+const ART_VERSION = '14';
 // The background video is versioned separately too, so updating it doesn't
 // invalidate every cached song.
-const BG_VERSION = '9';
+const BG_VERSION = '10';
 const SAVE_DATA = !!(navigator.connection && navigator.connection.saveData);
 let allowPreload = false;
 
@@ -59,40 +61,140 @@ function loadSong(index, autoPlay) {
   preloadNextSong();
 }
 
+// One pick per page load, made while the start screen is still up, so the
+// poster behind it is guaranteed to be the video that plays on click.
+let chosenBackground = null;
+
+function backgroundList() {
+  return window.matchMedia('(max-width: 760px)').matches
+    ? ['assets/background9-540.mp4', 'assets/background10-540.mp4', 'assets/background11-540.mp4']
+    : ['assets/background9.mp4', 'assets/background10.mp4', 'assets/background11.mp4'];
+}
+
+// Mobile files carry a -540 suffix that their poster doesn't have.
+function posterFor(file) {
+  return file.replace('-540.mp4', '.mp4').replace('.mp4', '-poster.webp');
+}
+
+// How long the crossfade between two backgrounds lasts, and also how early it
+// starts, so the fade is finished exactly as the outgoing clip runs out.
+const BG_FADE_S = 0.9;
+
+let bgEls = [];
+let activeBg = null;
+let bgIndex = 0;
+let bgSwitching = false;
+let bgStarted = false;
+
+function playBg(el) {
+  const p = el.play();
+  if (p && p.catch) p.catch(() => {});
+}
+
+// Crossfade into the next background in the list, so all of them play in turn
+// and the cycle repeats instead of one clip looping on its own.
+function rotateBackground() {
+  if (bgSwitching || !activeBg) return;
+  bgSwitching = true;
+
+  const list = backgroundList();
+  bgIndex = (bgIndex + 1) % list.length;
+
+  const outgoing = activeBg;
+  const incoming = activeBg === bgEls[0] ? bgEls[1] : bgEls[0];
+  incoming.src = list[bgIndex] + '?v=' + BG_VERSION;
+  incoming.load();
+
+  let swapped = false;
+  const swap = () => {
+    if (swapped) return;
+    swapped = true;
+    playBg(incoming);
+    incoming.classList.add('is-active');
+    outgoing.classList.remove('is-active');
+    activeBg = incoming;
+    setTimeout(() => {
+      outgoing.pause();
+      bgSwitching = false;
+    }, BG_FADE_S * 1000);
+  };
+
+  if (incoming.readyState >= 3) swap();
+  else incoming.addEventListener('canplay', swap, { once: true });
+  // If the fetch stalls, don't freeze the rotation forever.
+  setTimeout(swap, 6000);
+}
+
+function bgTick(el) {
+  if (bgSwitching || el !== activeBg) return;
+  const d = el.duration;
+  if (!isFinite(d) || d <= 0) return;
+  if (d - el.currentTime <= BG_FADE_S) rotateBackground();
+}
+
+function startBackground() {
+  if (bgStarted || !bgEls.length) return;
+  bgStarted = true;
+
+  const list = backgroundList();
+  if (!chosenBackground) chosenBackground = pickBackground();
+  bgIndex = Math.max(0, list.indexOf(chosenBackground));
+
+  activeBg = bgEls[0];
+  activeBg.src = list[bgIndex] + '?v=' + BG_VERSION;
+  activeBg.classList.add('is-active');
+  activeBg.load();
+  playBg(activeBg);
+}
+
+function pickBackground() {
+  const options = backgroundList();
+  return options[Math.floor(Math.random() * options.length)];
+}
+
 function initMedia() {
   const backgroundMusic = document.getElementById('background-music');
-  const backgroundVideo = document.getElementById('background');
-  if (!backgroundMusic || !backgroundVideo) {
+  bgEls = [document.getElementById('background'), document.getElementById('background-next')].filter(Boolean);
+  if (!backgroundMusic || !bgEls.length) {
     console.error("Media elements not found");
     return;
   }
 
-  const profilePics = ['assets/profile2.gif', 'assets/profile4.gif', 'assets/profile3.gif'];
+  const profilePics = [
+    'assets/profile2.gif',
+    'assets/profile4.gif',
+    'assets/profile3.gif',
+    'assets/profile5.webp',
+    'assets/profile6.webp'
+  ];
   const profileImg = document.querySelector('.profile-picture');
   if (profileImg) {
     profileImg.src = profilePics[Math.floor(Math.random() * profilePics.length)] + '?v=' + ART_VERSION;
   }
 
-  // Pick the track now, but don't download a byte of media until the user
-  // unlocks the page - nothing can play before that click anyway.
+  // Pick the track now, but don't download a byte of it until the user unlocks
+  // the page - audio can't play before that click anyway.
   currentSongIndex = Math.floor(Math.random() * songs.length);
 
   backgroundMusic.volume = 0.3;
-  backgroundVideo.muted = true;
+
+  // The video is muted, so it can autoplay behind the start screen without a
+  // gesture. Settle the pick first so the poster matches if playback is held.
+  chosenBackground = pickBackground();
+  bgEls[0].poster = posterFor(chosenBackground) + '?v=' + BG_VERSION;
+  bgEls.forEach((el) => {
+    el.muted = true;
+    el.addEventListener('timeupdate', () => bgTick(el));
+  });
+
+  // Data-saver visitors keep the still poster until they click.
+  if (!SAVE_DATA) startBackground();
 }
 
 function startMedia() {
   const backgroundMusic = document.getElementById('background-music');
-  const backgroundVideo = document.getElementById('background');
-  const backgrounds = window.matchMedia('(max-width: 760px)').matches
-    ? ['assets/background9-540.mp4']
-    : ['assets/background9.mp4'];
-  const chosen = backgrounds[Math.floor(Math.random() * backgrounds.length)];
 
-  const source = backgroundVideo.querySelector('source');
-  if (source) source.src = chosen + '?v=' + BG_VERSION;
-  backgroundVideo.load();
-  safePlay(backgroundVideo);
+  startBackground();
 
   loadSong(currentSongIndex, true);
 
@@ -122,7 +224,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const volumeIcon = document.getElementById('volume-icon');
   const volumeSlider = document.getElementById('volume-slider');
   const transparencySlider = document.getElementById('transparency-slider');
-  const backgroundVideo = document.getElementById('background');
   const glitchOverlay = document.querySelector('.glitch-overlay');
   const profileBlock = document.getElementById('profile-block');
   const profilePicture = document.querySelector('.profile-picture');
@@ -184,7 +285,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  const DISCORD_USER_ID = '1327961337757831219';
+  const DISCORD_USER_ID = '469883682153299976';
   const STATUS_LABELS = { online: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', offline: 'Offline' };
   const ACTIVITY_PREFIXES = ['Playing', 'Streaming', 'Listening to', 'Watching', '', 'Competing in'];
 
@@ -192,7 +293,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await fetch(`https://api.lanyard.rest/v1/users/${DISCORD_USER_ID}`);
       const { success, data } = await res.json();
-      if (!success) return;
+      if (!success || !data) return;
 
       const dot = document.getElementById('status-dot');
       const text = document.getElementById('status-text');
@@ -201,7 +302,7 @@ document.addEventListener('DOMContentLoaded', () => {
       dot.className = `status-dot ${discord_status}`;
 
       let label = STATUS_LABELS[discord_status] || 'Offline';
-      const activity = activities.find(a => a.type !== 4);
+      const activity = activities ? activities.find(a => a.type !== 4) : null;
       if (spotify) {
         label += ` · Listening to ${spotify.song} by ${spotify.artist}`;
       } else if (activity) {
@@ -363,7 +464,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   startScreen.addEventListener('click', unlockPage);
-  startScreen.addEventListener('touchstart', (e) => { e.preventDefault(); unlockPage(); });
   startScreen.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -447,15 +547,9 @@ document.addEventListener('DOMContentLoaded', () => {
     volumeIcon.innerHTML = isMuted ? ICON_MUTED : ICON_SOUND;
   });
 
-  volumeIcon.addEventListener('touchstart', (e) => {
-    e.preventDefault();
-    isMuted = !isMuted;
-    currentAudio.muted = isMuted;
-    volumeIcon.innerHTML = isMuted ? ICON_MUTED : ICON_SOUND;
-  });
-
   volumeSlider.addEventListener('input', () => {
     currentAudio.volume = volumeSlider.value;
+    volumeSlider.setAttribute('aria-valuenow', volumeSlider.value);
     isMuted = false;
     currentAudio.muted = false;
     volumeIcon.innerHTML = ICON_SOUND;
@@ -464,6 +558,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   transparencySlider.addEventListener('input', () => {
     const opacity = transparencySlider.value;
+    transparencySlider.setAttribute('aria-valuenow', opacity);
     if (opacity == 0) {
       profileBlock.style.background = 'rgba(0, 0, 0, 0)';
       profileBlock.style.borderColor = 'transparent';
@@ -671,11 +766,6 @@ document.addEventListener('DOMContentLoaded', () => {
     snapSpin(profileContainer.querySelector('.orbit-ring'));
   });
 
-  profilePicture.addEventListener('touchstart', (e) => {
-    e.preventDefault();
-    snapSpin(profileContainer.querySelector('.orbit-ring'));
-  });
-
 
   const musicProgress = document.getElementById('music-progress');
   const currentTimeEl = document.getElementById('current-time');
@@ -695,15 +785,18 @@ document.addEventListener('DOMContentLoaded', () => {
     musicProgress.style.background = `linear-gradient(to right, rgba(255,255,255,0.9) ${pct}%, rgba(255,255,255,0.25) ${pct}%)`;
   }
 
-  backgroundMusic.addEventListener('loadedmetadata', () => {
-    totalTimeEl.textContent = formatTime(backgroundMusic.duration);
-    musicProgress.max = backgroundMusic.duration;
-  });
+    backgroundMusic.addEventListener('loadedmetadata', () => {
+        totalTimeEl.textContent = formatTime(backgroundMusic.duration);
+        musicProgress.max = backgroundMusic.duration;
+        musicProgress.setAttribute('aria-valuemax', backgroundMusic.duration);
+        musicProgress.setAttribute('aria-valuemin', '0');
+    });
 
   backgroundMusic.addEventListener('timeupdate', () => {
     if (!musicProgress._seeking) {
       currentTimeEl.textContent = formatTime(backgroundMusic.currentTime);
       musicProgress.value = backgroundMusic.currentTime;
+      musicProgress.setAttribute('aria-valuenow', backgroundMusic.currentTime);
       updateProgressFill();
     }
   });
@@ -742,7 +835,6 @@ document.addEventListener('DOMContentLoaded', () => {
     _seekClickTarget = null;
   });
   musicProgress.addEventListener('touchmove', (e) => {
-    e.preventDefault();
     _seekIsDragging = true;
   });
 
@@ -762,6 +854,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ? _seekClickTarget
       : Number(musicProgress.value);
     backgroundMusic.currentTime = targetTime;
+    musicProgress.setAttribute('aria-valuenow', targetTime);
 
     if (!_seekIsDragging && _seekClickTarget !== null && HAS_GSAP) {
       const anim = { time: _seekFromTime };

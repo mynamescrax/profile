@@ -40,7 +40,9 @@ function clientIP(req) {
   // header can never collapse every visitor onto 127.0.0.1.
   const forwarded = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   const raw = (req.headers['x-real-ip'] || '').trim() || forwarded || req.socket.remoteAddress || '';
-  return raw.replace(/^::ffff:/, '').replace(/%.*$/, '').toLowerCase() || 'unknown';
+  let ip = raw.replace(/^::ffff:/, '').replace(/%.*$/, '').toLowerCase().trim() || 'unknown';
+  if (ip === '::1') ip = '127.0.0.1';
+  return ip;
 }
 
 function send(res, status, body) {

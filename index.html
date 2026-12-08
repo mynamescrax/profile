@@ -23,6 +23,7 @@
 
         html {
             scroll-snap-type: y mandatory;
+            scrollbar-gutter: stable;
         }
 
         body {
@@ -37,7 +38,7 @@
             position: relative;
         }
 
-        #background {
+        .bg-video {
             position: fixed;
             top: 0;
             left: 0;
@@ -46,6 +47,12 @@
             object-fit: cover;
             z-index: 1;
             pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.9s ease;
+        }
+
+        .bg-video.is-active {
+            opacity: 1;
         }
 
         .glitch-overlay {
@@ -702,6 +709,10 @@
             .glitch {
                 animation: none;
             }
+
+            .bg-video {
+                transition: none;
+            }
         }
 
         #projects {
@@ -845,9 +856,8 @@
 
     <div class="container">
         
-        <video id="background" autoplay loop muted playsinline webkit-playsinline preload="none" poster="assets/background9-poster.webp?v=8">
-            <source type="video/mp4">
-        </video>
+        <video id="background" class="bg-video" autoplay muted playsinline webkit-playsinline preload="none"></video>
+        <video id="background-next" class="bg-video" autoplay muted playsinline webkit-playsinline preload="none"></video>
 
 
         <div class="glitch-overlay"></div>
@@ -883,16 +893,16 @@
             <div class="profile-footer">
 
                 <div class="social-links">
-                    <a href="https://discord.com/users/1327961337757831219" target="_blank" rel="noopener noreferrer">
+                    <a href="https://discord.com/users/469883682153299976" target="_blank" rel="noopener noreferrer" aria-label="Visit my Discord profile">
                         <img src="assets/discord.webp?v=8" alt="Discord" class="social-icon">
                     </a>
-                    <a href="https://github.com/mynamescrax" target="_blank" rel="noopener noreferrer">
+                    <a href="https://github.com/mynamescrax" target="_blank" rel="noopener noreferrer" aria-label="Visit my GitHub profile">
                         <img src="assets/github.webp?v=8" alt="GitHub" class="social-icon">
                     </a>
-                    <a href="https://t.me/hatecrax" target="_blank" rel="noopener noreferrer">
+                    <a href="https://t.me/hatecrax" target="_blank" rel="noopener noreferrer" aria-label="Contact me on Telegram">
                         <img src="assets/telegram.webp?v=8" alt="Telegram" class="social-icon">
                     </a>
-                    <a href="https://www.tiktok.com/@crax.ae" target="_blank" rel="noopener noreferrer">
+                    <a href="https://www.tiktok.com/@crax.ae" target="_blank" rel="noopener noreferrer" aria-label="Visit my TikTok profile">
                         <img src="assets/tiktok.webp?v=8" alt="TikTok" class="social-icon">
                     </a>
                 </div>
@@ -941,14 +951,14 @@
                 <svg id="volume-icon" class="volume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"></path>
                 </svg>
-                <input id="volume-slider" class="slider" type="range" min="0" max="1" step="0.01" value="0.3" aria-label="Volume">
+                <input id="volume-slider" class="slider" type="range" min="0" max="1" step="0.01" value="0.3" aria-label="Volume" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.3">
             </div>
             <div class="transparency-control">
                 <svg class="transparency-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
                 </svg>
-                <input id="transparency-slider" class="slider" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Panel transparency">
+                <input id="transparency-slider" class="slider" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Panel transparency" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.4">
             </div>
         </div>
         </div>
@@ -993,7 +1003,7 @@
 
     <script defer src="assets/vendor/gsap.min.js?v=8"></script>
     <script defer src="assets/vendor/ScrollTrigger.min.js?v=8"></script>
-    <script defer src="script.js?v=14"></script>
+    <script defer src="script.js?v=19"></script>
 </body>
 </html>
 
