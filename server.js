@@ -4,31 +4,45 @@ const path = require('path');
 
 const VIEWS_FILE = path.join(__dirname, 'views.json');
 const DAY_MS = 24 * 60 * 60 * 1000;
-const seenIPs = new Map();
-
-// The count lives in memory and is written through a single serialized queue,
-// so concurrent requests can't clobber each other or read a half-written file.
+const { createHmac, randomBytes } = require('crypto');
+const seen = new Map();
+let salt = randomBytes(32).toString('hex');
 let count = 0;
 let writing = Promise.resolve();
 
 async function loadCount() {
+  let raw;
   try {
-    const parsed = JSON.parse(await fs.readFile(VIEWS_FILE, 'utf8'));
-    count = Number(parsed.count) || 0;
-  } catch {
-    count = 0;
+    raw = await fs.readFile(VIEWS_FILE, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
+  const state = JSON.parse(raw);
+  if (!Number.isSafeInteger(state.count) || state.count < 0) throw Error('Invalid view count');
+  count = state.count;
+  if (state.seen === undefined && state.salt === undefined) return; // legacy file
+  if (!Array.isArray(state.seen) || !/^[a-f0-9]{64}$/.test(state.salt)) throw Error('Invalid visitor state');
+  salt = state.salt;
+  for (const [id, ts] of state.seen) {
+    if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(ts)) throw Error('Invalid visitor record');
+    if (Date.now() - ts < DAY_MS) seen.set(id, ts);
   }
 }
 
-function persist() {
-  writing = writing
-    .then(async () => {
-      const tmp = `${VIEWS_FILE}.${process.pid}.tmp`;
-      await fs.writeFile(tmp, JSON.stringify({ count }));
-      await fs.rename(tmp, VIEWS_FILE); // atomic replace
-    })
-    .catch((err) => console.error('views: save failed', err));
-  return writing;
+// Serialize the deduplication check and commit together, including on restart.
+async function recordView(id) {
+  const now = Date.now();
+  if (now - (seen.get(id) || 0) < DAY_MS) return count;
+  for (const [key, ts] of seen) {
+    if (now - ts >= DAY_MS) seen.delete(key);
+  }
+  const tmp = `${VIEWS_FILE}.${process.pid}.tmp`;
+  const state = { count: count + 1, salt, seen: [...seen, [id, now]] };
+  await fs.writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
+  await fs.rename(tmp, VIEWS_FILE);
+  seen.set(id, now);
+  return ++count;
 }
 
 // Caddy terminates TLS and proxies to loopback, so the real address is the one
@@ -52,25 +66,16 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-setInterval(() => {
-  const cutoff = Date.now() - DAY_MS;
-  for (const [ip, ts] of seenIPs) {
-    if (ts < cutoff) seenIPs.delete(ip);
-  }
-}, 60 * 60 * 1000).unref();
-
 const server = http.createServer((req, res) => {
   if (req.method === 'POST' && req.url === '/api/views') {
-    const ip = clientIP(req);
-    const now = Date.now();
-    const last = seenIPs.get(ip);
-    if (!last || now - last > DAY_MS) {
-      seenIPs.set(ip, now);
-      count += 1;
-      console.log(`views: +1 from ${ip} (total ${count})`);
-      persist();
-    }
-    send(res, 200, { count });
+    const id = createHmac('sha256', salt).update(clientIP(req)).digest('hex');
+    writing = writing.then(() => recordView(id)).then(
+      total => send(res, 200, { count: total }),
+      err => {
+        console.error('views: save failed', err.code);
+        send(res, 503, { error: 'Counter unavailable' });
+      }
+    );
     return;
   }
 
@@ -79,7 +84,7 @@ const server = http.createServer((req, res) => {
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    writing.finally(() => process.exit(0));
+    server.close(() => writing.finally(() => process.exit(0)));
   });
 }
 
@@ -87,4 +92,7 @@ loadCount().then(() => {
   server.listen(3001, '127.0.0.1', () => {
     console.log(`Views server on :3001 (${count} views)`);
   });
+}).catch(err => {
+  console.error('views: cannot load views.json', err.code || err.name);
+  process.exitCode = 1;
 });

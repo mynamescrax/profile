@@ -42,7 +42,9 @@ function preloadNextSong() {
 }
 
 function safePlay(el) {
-  el.play().catch(() => {});
+  el.play().catch(err => {
+    if (err.name !== 'AbortError') console.warn('Playback failed', el.currentSrc, err);
+  });
 }
 
 function loadSong(index, autoPlay) {
@@ -57,7 +59,7 @@ function loadSong(index, autoPlay) {
     art.onerror = () => { art.style.visibility = 'hidden'; };
     art.src = song.replace('.mp3', '.webp') + '?v=' + ART_VERSION;
   }
-  if (autoPlay) music.addEventListener('canplay', () => safePlay(music), { once: true });
+  if (autoPlay) safePlay(music);
   preloadNextSong();
 }
 
@@ -86,11 +88,6 @@ let bgIndex = 0;
 let bgSwitching = false;
 let bgStarted = false;
 
-function playBg(el) {
-  const p = el.play();
-  if (p && p.catch) p.catch(() => {});
-}
-
 // Crossfade into the next background in the list, so all of them play in turn
 // and the cycle repeats instead of one clip looping on its own.
 function rotateBackground() {
@@ -102,27 +99,37 @@ function rotateBackground() {
 
   const outgoing = activeBg;
   const incoming = activeBg === bgEls[0] ? bgEls[1] : bgEls[0];
-  incoming.src = list[bgIndex] + '?v=' + BG_VERSION;
-  incoming.load();
-
-  let swapped = false;
+  // Keep the previous frame visible until the new clip actually plays.
+  const cleanup = () => {
+    clearTimeout(timeout);
+    incoming.removeEventListener('playing', swap);
+    incoming.removeEventListener('error', skip);
+  };
+  const skip = () => {
+    cleanup();
+    incoming.pause();
+    console.warn('Skipping unavailable background', incoming.src);
+    setTimeout(() => {
+      bgSwitching = false;
+      rotateBackground();
+    }, 1000);
+  };
   const swap = () => {
-    if (swapped) return;
-    swapped = true;
-    playBg(incoming);
+    cleanup();
     incoming.classList.add('is-active');
     outgoing.classList.remove('is-active');
     activeBg = incoming;
     setTimeout(() => {
       outgoing.pause();
       bgSwitching = false;
+      if (incoming.error) rotateBackground();
     }, BG_FADE_S * 1000);
   };
-
-  if (incoming.readyState >= 3) swap();
-  else incoming.addEventListener('canplay', swap, { once: true });
-  // If the fetch stalls, don't freeze the rotation forever.
-  setTimeout(swap, 6000);
+  const timeout = setTimeout(skip, 6000);
+  incoming.addEventListener('playing', swap);
+  incoming.addEventListener('error', skip);
+  incoming.src = list[bgIndex] + '?v=' + BG_VERSION;
+  safePlay(incoming);
 }
 
 function bgTick(el) {
@@ -143,8 +150,15 @@ function startBackground() {
   activeBg = bgEls[0];
   activeBg.src = list[bgIndex] + '?v=' + BG_VERSION;
   activeBg.classList.add('is-active');
-  activeBg.load();
-  playBg(activeBg);
+  const first = activeBg;
+  const checkFirst = () => {
+    clearTimeout(timeout);
+    first.removeEventListener('playing', checkFirst);
+    if (first === activeBg && (first.error || first.paused || first.readyState < 3)) rotateBackground();
+  };
+  const timeout = setTimeout(checkFirst, 6000);
+  first.addEventListener('playing', checkFirst);
+  safePlay(first);
 }
 
 function pickBackground() {
@@ -185,6 +199,9 @@ function initMedia() {
   bgEls.forEach((el) => {
     el.muted = true;
     el.addEventListener('timeupdate', () => bgTick(el));
+    el.addEventListener('error', () => {
+      if (el === activeBg) rotateBackground();
+    });
   });
 
   // Data-saver visitors keep the still poster until they click.
@@ -278,6 +295,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function initializeVisitorCounter() {
     try {
       const res = await fetch('/api/views', { method: 'POST' });
+      if (!res.ok) throw Error('Counter unavailable');
       const data = await res.json();
       visitorCount.textContent = Number(data.count).toLocaleString();
     } catch {
@@ -316,8 +334,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  fetchDiscordStatus();
-  setInterval(fetchDiscordStatus, 30000);
+  let statusTimer;
+  function syncStatusPolling() {
+    clearInterval(statusTimer);
+    if (document.hidden) return;
+    fetchDiscordStatus();
+    statusTimer = setInterval(fetchDiscordStatus, 30000);
+  }
+  document.addEventListener('visibilitychange', syncStatusPolling);
+  syncStatusPolling();
 
   initializeVisitorCounter();
 
@@ -434,7 +459,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.body.style.overflowY = 'auto';
     startMedia();
     backgroundMusic.muted = false;
-    safePlay(backgroundMusic);
     clearInterval(startBlink);
     startOutlineSync();
     initScrollAnimations();
@@ -801,91 +825,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  let _seekFromTime = 0;
-  let _seekIsDragging = false;
-  let _seekMouseDownX = 0;
-  let _seekClickTarget = null;
-
-  function _applyProgressFill(val) {
-    const pct = (val / (backgroundMusic.duration || 1)) * 100;
-    musicProgress.style.background = `linear-gradient(to right, rgba(255,255,255,0.9) ${pct}%, rgba(255,255,255,0.25) ${pct}%)`;
+  // Native input covers mouse, touch and keyboard. A click without a
+  // value change never enters the seeking state.
+  function finishSeeking() {
+    musicProgress._seeking = false;
   }
-
-  musicProgress.addEventListener('mousedown', (e) => {
-    musicProgress._seeking = true;
-    _seekIsDragging = false;
-    _seekMouseDownX = e.clientX;
-    _seekFromTime = backgroundMusic.currentTime;
-    _seekClickTarget = null;
-  });
-  musicProgress.addEventListener('mousemove', (e) => {
-    if (musicProgress._seeking && !_seekIsDragging && Math.abs(e.clientX - _seekMouseDownX) > 4) {
-      _seekIsDragging = true;
-      if (_seekClickTarget !== null) {
-        musicProgress.value = _seekClickTarget;
-        currentTimeEl.textContent = formatTime(_seekClickTarget);
-        _applyProgressFill(_seekClickTarget);
-      }
-    }
-  });
-  musicProgress.addEventListener('touchstart', () => {
-    musicProgress._seeking = true;
-    _seekIsDragging = true;
-    _seekFromTime = backgroundMusic.currentTime;
-    _seekClickTarget = null;
-  });
-  musicProgress.addEventListener('touchmove', (e) => {
-    _seekIsDragging = true;
-  });
-
   musicProgress.addEventListener('input', () => {
-    const val = Number(musicProgress.value);
-    if (_seekIsDragging) {
-      currentTimeEl.textContent = formatTime(val);
-      _applyProgressFill(val);
-    } else {
-      _seekClickTarget = val;
-      musicProgress.value = _seekFromTime;
-    }
+    if (!Number.isFinite(backgroundMusic.duration)) return;
+    musicProgress._seeking = true;
+    const time = Number(musicProgress.value);
+    backgroundMusic.currentTime = time;
+    currentTimeEl.textContent = formatTime(time);
+    musicProgress.setAttribute('aria-valuenow', time);
+    updateProgressFill();
   });
-
-  musicProgress.addEventListener('change', () => {
-    const targetTime = (!_seekIsDragging && _seekClickTarget !== null)
-      ? _seekClickTarget
-      : Number(musicProgress.value);
-    backgroundMusic.currentTime = targetTime;
-    musicProgress.setAttribute('aria-valuenow', targetTime);
-
-    if (!_seekIsDragging && _seekClickTarget !== null && HAS_GSAP) {
-      const anim = { time: _seekFromTime };
-      gsap.to(anim, {
-        time: targetTime,
-        duration: 0.35,
-        ease: 'power2.inOut',
-        onUpdate: () => {
-          musicProgress.value = anim.time;
-          currentTimeEl.textContent = formatTime(anim.time);
-          _applyProgressFill(anim.time);
-        },
-        onComplete: () => {
-          musicProgress.value = targetTime;
-          updateProgressFill();
-          musicProgress._seeking = false;
-          _seekIsDragging = false;
-          _seekClickTarget = null;
-        }
-      });
-    } else {
-      if (!_seekIsDragging && _seekClickTarget !== null) {
-        musicProgress.value = targetTime;
-        currentTimeEl.textContent = formatTime(targetTime);
-        updateProgressFill();
-      }
-      musicProgress._seeking = false;
-      _seekIsDragging = false;
-      _seekClickTarget = null;
-    }
-  });
+  musicProgress.addEventListener('change', finishSeeking);
+  window.addEventListener('pointerup', finishSeeking);
+  window.addEventListener('pointercancel', finishSeeking);
+  window.addEventListener('blur', finishSeeking);
 
   backgroundMusic.addEventListener('play', () => {
     playPauseBtn.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
